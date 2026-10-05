@@ -1,40 +1,13 @@
 {
   "nombre": "Rafa",
   "generos_favoritos": {
-    "peliculas": [
-      "drama",
-      "policial",
-      "misterio"
-    ],
-    "libros": [
-      "policial",
-      "ensayo"
-    ]
+    "peliculas": [],
+    "libros": []
   },
-  "contenido_favorito": [
-    {
-      "titulo": "Prisoners",
-      "tipo": "pelicula"
-    },
-    {
-      "titulo": "The Silent Patient",
-      "tipo": "libro"
-    },
-    {
-      "titulo": "Zodiac",
-      "tipo": "pelicula"
-    }
-  ],
+  "contenido_favorito": [],
   "no_banca": {
-    "generos": [
-      "fantasia"
-    ],
-    "titulos": [
-      {
-        "titulo": "Saw",
-        "tipo": "pelicula"
-      }
-    ]
+    "generos": [],
+    "titulos": []
   },
-  "notas_libres": "no quiero muhcos sustos, prefiero tension psicologica antes que gore"
+  "notas_libres": ""
 }

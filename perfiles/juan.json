@@ -2,32 +2,38 @@
   "nombre": "Juan",
   "generos_favoritos": {
     "peliculas": [
-      "accion",
-      "aventura",
-      "ciencia ficcion"
+      "ciencia ficcion",
+      "Acción",
+      "Crimen",
+      "Misterio",
+      "Terror"
     ],
     "libros": [
-      "fantasia",
-      "aventura"
+      "aventura",
+      "thriller",
+      "terror",
+      "FIlosofia"
     ]
   },
   "contenido_favorito": [
     {
-      "titulo": "Mad Max: Fury Road",
+      "titulo": "Efecto mariposa",
       "tipo": "pelicula"
     },
     {
-      "titulo": "The Hobbit",
+      "titulo": "EL extranjero",
       "tipo": "libro"
     },
     {
-      "titulo": "Arrival",
+      "titulo": "Unusual suspects",
       "tipo": "pelicula"
     }
   ],
   "no_banca": {
     "generos": [
-      "romance"
+      "romance",
+      "Familia",
+      "poesía"
     ],
     "titulos": [
       {

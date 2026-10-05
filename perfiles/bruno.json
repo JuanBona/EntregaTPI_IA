@@ -2,40 +2,44 @@
   "nombre": "Bruno",
   "generos_favoritos": {
     "peliculas": [
-      "terror",
       "thriller",
-      "ciencia ficcion"
+      "Suspense",
+      "Ciencia ficción",
+      "thriller psicologico",
+      "anime"
     ],
     "libros": [
       "terror",
-      "misterio"
+      "misterio",
+      "romance",
+      "psicologia"
     ]
   },
   "contenido_favorito": [
     {
-      "titulo": "Hereditary",
+      "titulo": "Laberinto del Fauno",
       "tipo": "pelicula"
     },
     {
-      "titulo": "It",
+      "titulo": "El amor en tiempos de colera",
       "tipo": "libro"
     },
     {
-      "titulo": "Get Out",
+      "titulo": "Truman Show",
       "tipo": "pelicula"
     }
   ],
   "no_banca": {
     "generos": [
-      "romance",
+      "Familia",
       "musical"
     ],
     "titulos": [
       {
-        "titulo": "The Notebook",
+        "titulo": "The avenger",
         "tipo": "pelicula"
       }
     ]
   },
-  "notas_libres": "cuanto mas perturbadora la pelicula mejor, romance ni loco"
+  "notas_libres": "Una pelicula que me deje pensando sobre el sentido de la vida "
 }
