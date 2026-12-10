@@ -7,6 +7,7 @@ No se usa en Colab (ver notebook/ para el entregable de Colab).
 import os
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -18,8 +19,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from agent import historial as db
 from agent.mediador import recomendar_grupal
 from agent.perfil import Perfil, cargar_perfil, listar_paths_perfiles
+from prompts.system_prompt import MENSAJE_DEFAULT
 from rag.vectorstore import cargar_vectorstore, construir_vectorstore
 from ui.perfil_forms import (
     combinar_generos,
@@ -156,11 +159,42 @@ for tab, (path, perfil) in zip(tabs, perfiles_con_paths):
 st.divider()
 st.header("Recomendación grupal")
 
-# Un id de conversación por sesión del navegador, para que no se mezcle la memoria del agente.
 if "chat_session_id" not in st.session_state:
     st.session_state.chat_session_id = str(uuid.uuid4())
 if "resultado" not in st.session_state:
     st.session_state.resultado = None
+
+
+def _retomar(session_id: str) -> None:
+    """Recupera una conversación guardada en SQLite: id, último resultado y filtros."""
+    st.session_state.chat_session_id = session_id
+    st.session_state.resultado = db.cargar_estado(session_id)["ultimo_resultado"]
+
+
+def _nueva_conversacion() -> None:
+    st.session_state.chat_session_id = str(uuid.uuid4())
+    st.session_state.resultado = None
+
+
+# --- Barra lateral: conversaciones guardadas en la base de datos ---
+with st.sidebar:
+    st.header("💬 Conversaciones")
+    st.caption(f"Guardadas en `{db.ruta_db()}`")
+    st.button("➕ Nueva conversación", on_click=_nueva_conversacion, use_container_width=True)
+    conversaciones = [c for c in db.listar_conversaciones() if c["cantidad_mensajes"]]
+    if not conversaciones:
+        st.caption("Todavía no hay conversaciones guardadas.")
+    for c in conversaciones:
+        actual = c["id"] == st.session_state.chat_session_id
+        etiqueta = f"{'▶ ' if actual else ''}{c['titulo'] or c['creada']}"
+        with st.container(border=True):
+            st.markdown(f"**{etiqueta}**")
+            st.caption(f"{c['cantidad_mensajes'] // 2} turnos · última vez {c['actualizada'].replace('T', ' ')}")
+            col_a, col_b = st.columns(2)
+            col_a.button("Retomar", key=f"retomar_{c['id']}", on_click=_retomar, args=(c["id"],),
+                         disabled=actual, use_container_width=True)
+            col_b.button("Borrar", key=f"borrar_{c['id']}", on_click=db.borrar_conversacion, args=(c["id"],),
+                         use_container_width=True)
 
 if not os.getenv("GOOGLE_API_KEY"):
     st.error(
@@ -171,42 +205,93 @@ if not os.getenv("GOOGLE_API_KEY"):
 
 
 def _pedir_recomendacion(mensaje: str | None = None) -> None:
-    kwargs = {"session_id": st.session_state.chat_session_id}
+    session_id = st.session_state.chat_session_id
+    kwargs = {"session_id": session_id}
     if mensaje:
         kwargs["mensaje"] = mensaje
     try:
         with st.spinner("Buscando candidatos y armando la recomendación..."):
+            db.asegurar_conversacion(session_id, titulo=datetime.now().strftime("Charla del %d/%m %H:%M"))
             perfiles_actuales = [cargar_perfil(p) for p in listar_paths_perfiles()]
             st.session_state.resultado = recomendar_grupal(perfiles_actuales, **kwargs)
     except Exception as e:
         st.error(f"Falló la llamada al LLM: {e}")
 
 
+_COLUMNAS = ["titulo", "generos", "rating", "anio", "score_grupal"]
+
+
+def _tabla(candidatos: list[dict], columnas=_COLUMNAS) -> None:
+    if not candidatos:
+        st.caption("(ninguno)")
+        return
+    df = pd.DataFrame(candidatos)
+    st.dataframe(df[[c for c in columnas if c in df.columns]], hide_index=True, use_container_width=True)
+
+
+def _mostrar_tipo(resultado: dict, clave: str, titulo: str) -> None:
+    st.subheader(titulo)
+    st.caption(f"Búsqueda: {resultado[f'criterio_busqueda_{clave}'] or '(vacía)'}")
+    anterior = resultado.get("resultado_anterior")
+    if anterior:
+        st.markdown("**Antes de la repregunta**")
+        _tabla(anterior.get(f"candidatos_rankeados_{clave}", []))
+        st.markdown("**Después de la repregunta**")
+    _tabla(resultado[f"candidatos_rankeados_{clave}"])
+    excluidos = resultado.get(f"excluidos_{clave}", [])
+    with st.expander(f"🚫 {len(excluidos)} excluidos antes de enviar a Gemini"):
+        _tabla(excluidos, ["titulo", "generos", "motivo_exclusion"])
+    st.markdown(resultado[f"recomendacion_{clave}"])
+
+
+# Historial de la conversación (leído de SQLite, así se ve también al retomar).
+mensajes = db.HistorialSQLite(st.session_state.chat_session_id).messages
+if mensajes:
+    with st.expander(f"Historial de esta conversación ({len(mensajes) // 2} turnos)", expanded=False):
+        for msg in mensajes:
+            rol = "user" if msg.type == "human" else "assistant"
+            contenido = msg.content
+            if rol == "user":
+                contenido = contenido.split("\n\n(Filtros activos")[0]
+                if contenido == MENSAJE_DEFAULT:
+                    contenido = "_(recomendación inicial)_"
+            with st.chat_message(rol):
+                st.markdown(contenido)
+
 if st.button("Generar recomendación grupal", type="primary"):
     _pedir_recomendacion()
 
 resultado = st.session_state.resultado
 if resultado:
+    restricciones = resultado.get("restricciones") or {}
+    activos = []
+    if restricciones.get("generos_excluir"):
+        activos.append("🚫 sin " + ", ".join(restricciones["generos_excluir"]))
+    if restricciones.get("generos_preferir"):
+        activos.append("⭐ preferir " + ", ".join(restricciones["generos_preferir"]))
+    if restricciones.get("titulos_excluir"):
+        activos.append("❌ descartados: " + ", ".join(restricciones["titulos_excluir"]))
+    if activos:
+        fuente = resultado.get("fuente_interpretacion")
+        st.info(
+            "**Filtros de la conversación:** " + " · ".join(activos)
+            + (f"  \n_Repregunta interpretada por: {fuente}_" if fuente else "")
+        )
+
     col_peliculas, col_libros = st.columns(2)
     with col_peliculas:
-        st.subheader("Películas")
-        st.caption(resultado["criterio_busqueda_peliculas"] or "(sin géneros/títulos de película en los perfiles)")
-        st.dataframe(pd.DataFrame(resultado["candidatos_rankeados_peliculas"]))
-        st.markdown(resultado["recomendacion_peliculas"])
+        _mostrar_tipo(resultado, "peliculas", "Películas")
     with col_libros:
-        st.subheader("Libros")
-        st.caption(resultado["criterio_busqueda_libros"] or "(sin géneros/títulos de libro en los perfiles)")
-        st.dataframe(pd.DataFrame(resultado["candidatos_rankeados_libros"]))
-        st.markdown(resultado["recomendacion_libros"])
+        _mostrar_tipo(resultado, "libros", "Libros")
 
     st.divider()
     st.caption(
-        "¿Querés otra opción o algo distinto? El agente tiene memoria de esta "
-        "conversación, así que tiene en cuenta lo que ya te recomendó."
+        "¿Querés otra opción o algo distinto? La repregunta cambia la búsqueda y el ranking, "
+        "y la conversación queda guardada: podés cerrar la app y retomarla desde la barra lateral."
     )
     with st.form("repregunta", clear_on_submit=True):
         repregunta = st.text_input(
-            "Pedile algo puntual al agente (ej. \"dame otra opción\", \"algo más liviano\")"
+            "Pedile algo puntual al agente (ej. \"algo más liviano y que no sea de terror\")"
         )
         if st.form_submit_button("Pedir de nuevo") and repregunta.strip():
             _pedir_recomendacion(repregunta.strip())

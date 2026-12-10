@@ -103,3 +103,44 @@ def test_rankear_candidatos_prefiere_match_real_de_genero_por_sobre_generico():
     rankeados = rankear_candidatos([candidato_generico, candidato_sci_fi], [fan_de_ciencia_ficcion])
 
     assert rankeados[0]["titulo"] == "Sci-Fi Movie"
+
+
+def test_filtro_duro_excluye_genero_pedido_en_repregunta():
+    from agent.ranking import filtrar_excluidos
+
+    candidatos = [
+        {"titulo": "It", "tipo": "pelicula", "generos": "Terror|Suspense"},
+        {"titulo": "Shrek", "tipo": "pelicula", "generos": "Comedia|Animación"},
+        {"titulo": "Libro de miedo", "tipo": "libro", "generos": "terror"},
+    ]
+
+    aceptados, excluidos = filtrar_excluidos(candidatos, [_perfil("Test")], generos_excluir=["Terror"])
+
+    assert [c["titulo"] for c in aceptados] == ["Shrek"]
+    assert all("terror" in c["motivo_exclusion"] for c in excluidos)
+
+
+def test_filtro_duro_excluye_no_banca_de_perfil_aunque_haya_pocos_candidatos():
+    from agent.ranking import filtrar_excluidos
+
+    perfil = _perfil("Juan", no_banca_generos=["romance"], no_banca_titulos=[ItemContenido("Titanic")])
+    candidatos = [
+        {"titulo": "Notting Hill", "tipo": "pelicula", "generos": "Romance|Comedia"},
+        {"titulo": "Titanic", "tipo": "pelicula", "generos": "Drama"},
+    ]
+
+    aceptados, excluidos = filtrar_excluidos(candidatos, [perfil])
+
+    assert aceptados == []
+    assert len(excluidos) == 2
+
+
+def test_genero_preferido_sube_en_el_ranking():
+    candidatos = [
+        {"titulo": "A", "tipo": "pelicula", "generos": "Drama", "rating": 8},
+        {"titulo": "B", "tipo": "pelicula", "generos": "Comedia", "rating": 7},
+    ]
+
+    rankeados = rankear_candidatos(candidatos, [_perfil("Test")], generos_preferir=["Comedia"])
+
+    assert rankeados[0]["titulo"] == "B"

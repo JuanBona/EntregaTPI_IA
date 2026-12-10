@@ -23,3 +23,6 @@ data/chroma/
 # SO
 .DS_Store
 Thumbs.db
+
+# Historial de conversaciones (SQLite local)
+data/historial.db

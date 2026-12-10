@@ -4,17 +4,20 @@ al LLM la recomendación final con el tono de prompts/system_prompt.py.
 
 import os
 
-from langchain_core.chat_history import InMemoryChatMessageHistory
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from agent import historial as db
 from agent.perfil import Perfil, cargar_todos_los_perfiles
-from agent.ranking import rankear_candidatos
+from agent.ranking import filtrar_excluidos, rankear_candidatos
+from agent.repregunta import Restricciones, acumular, interpretar_repregunta
 from prompts.system_prompt import MENSAJE_DEFAULT, prompt
 from rag.retriever import retriever
 
-K_CANDIDATOS_RAG = 8
+# Se traen más candidatos de los que se muestran porque el filtro duro (no banca +
+# exclusiones de la repregunta) puede descartar varios antes de rankear.
+K_CANDIDATOS_RAG = 40
 K_CANDIDATOS_FINALES = 3
 
 
@@ -93,19 +96,51 @@ def _get_llm() -> ChatGoogleGenerativeAI:
     return ChatGoogleGenerativeAI(model=modelo, temperature=0.7)
 
 
-# Memoria en RAM por session_id.
-_historiales: dict[str, InMemoryChatMessageHistory] = {}
+def _historial(session_id: str) -> db.HistorialSQLite:
+    """Memoria del LLM persistida en SQLite (ver agent/historial.py)."""
+    return db.HistorialSQLite(session_id)
 
 
-def _historial(session_id: str) -> InMemoryChatMessageHistory:
-    return _historiales.setdefault(session_id, InMemoryChatMessageHistory())
+def _buscar_y_rankear(
+    perfiles: list[Perfil], tipo: str, restricciones: Restricciones | None = None
+) -> tuple[str, list[dict], list[dict]]:
+    """Busca, filtra y rankea candidatos de un tipo.
 
-
-def _buscar_y_rankear(perfiles: list[Perfil], tipo: str) -> tuple[str, list[dict]]:
+    Devuelve (criterio, candidatos_finales, excluidos). Los excluidos (por "no banca"
+    o por la repregunta) se devuelven solo para mostrarlos en la UI: nunca llegan al LLM.
+    """
+    restricciones = restricciones or Restricciones()
     criterio = construir_criterio_busqueda(perfiles, tipo)
+    if restricciones.texto_busqueda:
+        # La repregunta se pone primero para que pese más en el embedding.
+        criterio = f"{restricciones.texto_busqueda}, {criterio}" if criterio else restricciones.texto_busqueda
     candidatos = retriever(criterio, k=K_CANDIDATOS_RAG, tipo=tipo)
-    candidatos_rankeados = rankear_candidatos(candidatos, perfiles)[:K_CANDIDATOS_FINALES]
-    return criterio, candidatos_rankeados
+    aceptados, excluidos = filtrar_excluidos(
+        candidatos, perfiles, restricciones.generos_excluir, restricciones.titulos_excluir
+    )
+    rankeados = rankear_candidatos(aceptados, perfiles, restricciones.generos_preferir)
+    return criterio, rankeados[:K_CANDIDATOS_FINALES], excluidos
+
+
+def _describir_restricciones(r: Restricciones) -> str:
+    partes = []
+    if r.generos_excluir:
+        partes.append(f"sin {', '.join(r.generos_excluir)}")
+    if r.generos_preferir:
+        partes.append(f"preferir {', '.join(r.generos_preferir)}")
+    if r.titulos_excluir:
+        partes.append(f"descartar {', '.join(r.titulos_excluir)}")
+    return "; ".join(partes)
+
+
+def _titulos(resultado: dict | None) -> list[str]:
+    if not resultado:
+        return []
+    return [
+        c["titulo"]
+        for clave in ("candidatos_rankeados_peliculas", "candidatos_rankeados_libros")
+        for c in resultado.get(clave, [])
+    ]
 
 
 def recomendar_grupal(
@@ -129,11 +164,35 @@ def recomendar_grupal(
         session_id: separa el historial de memoria entre conversaciones distintas.
     """
     perfiles = perfiles or cargar_todos_los_perfiles()
+    llm = _get_llm()
 
-    criterio_peliculas, candidatos_peliculas = _buscar_y_rankear(perfiles, "pelicula")
-    criterio_libros, candidatos_libros = _buscar_y_rankear(perfiles, "libro")
+    # Estado guardado de esta conversación (sobrevive a cerrar la app).
+    estado = db.cargar_estado(session_id)
+    resultado_anterior = estado["ultimo_resultado"]
+    restricciones = Restricciones.from_dict(estado["restricciones"])
 
-    chain = prompt | _get_llm() | StrOutputParser()
+    # La repregunta ahora modifica la búsqueda y el ranking, no solo el texto del LLM.
+    es_repregunta = mensaje != MENSAJE_DEFAULT
+    restricciones_nuevas, fuente = Restricciones(), None
+    if es_repregunta:
+        restricciones_nuevas, fuente = interpretar_repregunta(mensaje, llm, _titulos(resultado_anterior))
+        restricciones = acumular(restricciones, restricciones_nuevas)
+
+    criterio_peliculas, candidatos_peliculas, excluidos_peliculas = _buscar_y_rankear(
+        perfiles, "pelicula", restricciones
+    )
+    criterio_libros, candidatos_libros, excluidos_libros = _buscar_y_rankear(
+        perfiles, "libro", restricciones
+    )
+
+    mensaje_llm = mensaje
+    if not restricciones.vacia():
+        mensaje_llm += (
+            f"\n\n(Filtros activos ya aplicados a los candidatos: "
+            f"{_describir_restricciones(restricciones)}. Elegí solo entre los candidatos de arriba.)"
+        )
+
+    chain = prompt | llm | StrOutputParser()
     chain_con_memoria = RunnableWithMessageHistory(
         chain, _historial, input_messages_key="mensaje", history_messages_key="historial"
     )
@@ -142,13 +201,14 @@ def recomendar_grupal(
             "perfiles_resumen": _resumen_perfiles_para_prompt(perfiles),
             "candidatos_resumen_peliculas": _resumen_candidatos_para_prompt(candidatos_peliculas),
             "candidatos_resumen_libros": _resumen_candidatos_para_prompt(candidatos_libros),
-            "mensaje": mensaje,
+            "mensaje": mensaje_llm,
         },
         config={"configurable": {"session_id": session_id}},
     )
     recomendacion_peliculas, recomendacion_libros = _separar_recomendacion(texto)
 
-    return {
+    resultado = {
+        "mensaje": mensaje,
         "recomendacion": texto,
         "recomendacion_peliculas": recomendacion_peliculas,
         "recomendacion_libros": recomendacion_libros,
@@ -156,7 +216,16 @@ def recomendar_grupal(
         "candidatos_rankeados_libros": candidatos_libros,
         "criterio_busqueda_peliculas": criterio_peliculas,
         "criterio_busqueda_libros": criterio_libros,
+        "excluidos_peliculas": excluidos_peliculas,
+        "excluidos_libros": excluidos_libros,
+        "restricciones": restricciones.to_dict(),
+        "restricciones_nuevas": restricciones_nuevas.to_dict(),
+        "fuente_interpretacion": fuente,
     }
+    db.guardar_estado(session_id, restricciones.to_dict(), resultado)
+    # El resultado anterior se adjunta después de guardar, para no anidar historiales.
+    resultado["resultado_anterior"] = resultado_anterior
+    return resultado
 
 
 if __name__ == "__main__":
