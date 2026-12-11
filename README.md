@@ -14,7 +14,7 @@ ingestion/  →  data/dataset.csv  →  rag/  →  data/chroma/  →  agent/  �
 ```
 
 | Carpeta | Qué hace |
-|---|---|---|
+|---|---|
 | `ingestion/` | Trae y limpia datos de TMDB + Google Books → `data/dataset.csv` |
 | `rag/` | Embeddings + ChromaDB, expone `retriever(query, k)` |
 | `agent/` | Carga perfiles, cruza gustos, llama al retriever, rankea |
