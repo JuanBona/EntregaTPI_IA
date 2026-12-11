@@ -166,7 +166,6 @@ if "resultado" not in st.session_state:
 
 
 def _retomar(session_id: str) -> None:
-    """Recupera una conversación guardada en SQLite: id, último resultado y filtros."""
     st.session_state.chat_session_id = session_id
     st.session_state.resultado = db.cargar_estado(session_id)["ultimo_resultado"]
 
@@ -176,24 +175,30 @@ def _nueva_conversacion() -> None:
     st.session_state.resultado = None
 
 
-# --- Barra lateral: conversaciones guardadas en la base de datos ---
+def _borrar(session_id: str) -> None:
+    db.borrar_conversacion(session_id)
+    if session_id == st.session_state.chat_session_id:
+        _nueva_conversacion()
+
+
+# Barra lateral: conversaciones guardadas en la base de datos.
 with st.sidebar:
-    st.header("💬 Conversaciones")
+    st.header("Conversaciones")
     st.caption(f"Guardadas en `{db.ruta_db()}`")
-    st.button("➕ Nueva conversación", on_click=_nueva_conversacion, use_container_width=True)
+    st.button("Nueva conversación", on_click=_nueva_conversacion, use_container_width=True)
     conversaciones = [c for c in db.listar_conversaciones() if c["cantidad_mensajes"]]
     if not conversaciones:
         st.caption("Todavía no hay conversaciones guardadas.")
     for c in conversaciones:
         actual = c["id"] == st.session_state.chat_session_id
-        etiqueta = f"{'▶ ' if actual else ''}{c['titulo'] or c['creada']}"
+        etiqueta = f"{c['titulo'] or c['creada']}{' (actual)' if actual else ''}"
         with st.container(border=True):
             st.markdown(f"**{etiqueta}**")
-            st.caption(f"{c['cantidad_mensajes'] // 2} turnos · última vez {c['actualizada'].replace('T', ' ')}")
+            st.caption(f"{c['cantidad_mensajes'] // 2} turnos, última vez {c['actualizada'].replace('T', ' ')}")
             col_a, col_b = st.columns(2)
             col_a.button("Retomar", key=f"retomar_{c['id']}", on_click=_retomar, args=(c["id"],),
                          disabled=actual, use_container_width=True)
-            col_b.button("Borrar", key=f"borrar_{c['id']}", on_click=db.borrar_conversacion, args=(c["id"],),
+            col_b.button("Borrar", key=f"borrar_{c['id']}", on_click=_borrar, args=(c["id"],),
                          use_container_width=True)
 
 if not os.getenv("GOOGLE_API_KEY"):
@@ -233,32 +238,23 @@ def _mostrar_tipo(resultado: dict, clave: str, titulo: str) -> None:
     st.subheader(titulo)
     st.caption(f"Búsqueda: {resultado[f'criterio_busqueda_{clave}'] or '(vacía)'}")
     anterior = resultado.get("resultado_anterior")
-    if anterior:
+    if anterior and resultado.get("mensaje") != MENSAJE_DEFAULT:
         st.markdown("**Antes de la repregunta**")
         _tabla(anterior.get(f"candidatos_rankeados_{clave}", []))
         st.markdown("**Después de la repregunta**")
     _tabla(resultado[f"candidatos_rankeados_{clave}"])
     excluidos = resultado.get(f"excluidos_{clave}", [])
-    with st.expander(f"🚫 {len(excluidos)} excluidos antes de enviar a Gemini"):
+    with st.expander(f"{len(excluidos)} excluidos antes de enviar a Gemini"):
         _tabla(excluidos, ["titulo", "generos", "motivo_exclusion"])
     st.markdown(resultado[f"recomendacion_{clave}"])
 
 
-# Historial de la conversación (leído de SQLite, así se ve también al retomar).
-mensajes = db.HistorialSQLite(st.session_state.chat_session_id).messages
-if mensajes:
-    with st.expander(f"Historial de esta conversación ({len(mensajes) // 2} turnos)", expanded=False):
-        for msg in mensajes:
-            rol = "user" if msg.type == "human" else "assistant"
-            contenido = msg.content
-            if rol == "user":
-                contenido = contenido.split("\n\n(Filtros activos")[0]
-                if contenido == MENSAJE_DEFAULT:
-                    contenido = "_(recomendación inicial)_"
-            with st.chat_message(rol):
-                st.markdown(contenido)
+# El historial se dibuja acá pero se completa al final, cuando ya se procesó el pedido.
+caja_historial = st.container()
 
 if st.button("Generar recomendación grupal", type="primary"):
+    # La recomendación inicial arranca una conversación nueva, sin filtros de antes.
+    _nueva_conversacion()
     _pedir_recomendacion()
 
 resultado = st.session_state.resultado
@@ -266,17 +262,13 @@ if resultado:
     restricciones = resultado.get("restricciones") or {}
     activos = []
     if restricciones.get("generos_excluir"):
-        activos.append("🚫 sin " + ", ".join(restricciones["generos_excluir"]))
+        activos.append("excluye " + ", ".join(restricciones["generos_excluir"]))
     if restricciones.get("generos_preferir"):
-        activos.append("⭐ preferir " + ", ".join(restricciones["generos_preferir"]))
+        activos.append("suma " + ", ".join(restricciones["generos_preferir"]))
     if restricciones.get("titulos_excluir"):
-        activos.append("❌ descartados: " + ", ".join(restricciones["titulos_excluir"]))
+        activos.append("descarta " + ", ".join(restricciones["titulos_excluir"]))
     if activos:
-        fuente = resultado.get("fuente_interpretacion")
-        st.info(
-            "**Filtros de la conversación:** " + " · ".join(activos)
-            + (f"  \n_Repregunta interpretada por: {fuente}_" if fuente else "")
-        )
+        st.info("**Filtros de la conversación:** " + "; ".join(activos))
 
     col_peliculas, col_libros = st.columns(2)
     with col_peliculas:
@@ -296,3 +288,18 @@ if resultado:
         if st.form_submit_button("Pedir de nuevo") and repregunta.strip():
             _pedir_recomendacion(repregunta.strip())
             st.rerun()
+
+
+# Historial de la conversación, leído de SQLite (así se ve también al retomar).
+mensajes = db.HistorialSQLite(st.session_state.chat_session_id).messages
+if mensajes:
+    with caja_historial.expander(f"Historial de esta conversación ({len(mensajes) // 2} turnos)"):
+        for msg in mensajes:
+            rol = "user" if msg.type == "human" else "assistant"
+            contenido = msg.content
+            if rol == "user":
+                contenido = contenido.split("\n\n(Filtros activos")[0]
+                if contenido == MENSAJE_DEFAULT:
+                    contenido = "_(recomendación inicial)_"
+            with st.chat_message(rol):
+                st.markdown(contenido)

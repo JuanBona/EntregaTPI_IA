@@ -13,19 +13,19 @@ ingestion/  →  data/dataset.csv  →  rag/  →  data/chroma/  →  agent/  �
   Google Books)                                retriever)       prompts/)
 ```
 
-| Carpeta | Qué hace | Quién la toca |
+| Carpeta | Qué hace |
 |---|---|---|
-| `ingestion/` | Trae y limpia datos de TMDB + Google Books → `data/dataset.csv` | Lucas |
-| `rag/` | Embeddings + ChromaDB, expone `retriever(query, k)` | Rafa |
-| `agent/` | Carga perfiles, cruza gustos, llama al retriever, rankea | Juan |
-| `prompts/` | Personalidad "canchero argentino" del agente | Marcos |
-| `notebook/` | Notebook final para Colab que integra todo | Bruno |
-| `perfiles/` | Un `.json` por integrante con sus gustos | Los 5 |
+| `ingestion/` | Trae y limpia datos de TMDB + Google Books → `data/dataset.csv` |
+| `rag/` | Embeddings + ChromaDB, expone `retriever(query, k)` |
+| `agent/` | Carga perfiles, cruza gustos, llama al retriever, rankea |
+| `prompts/` | Personalidad "canchero argentino" del agente |
+| `notebook/` | Notebook final para Colab que integra todo |
+| `perfiles/` | Un `.json` por integrante con sus gustos |
 
 Cada módulo se desarrolla y se prueba **solo**, sin depender de que los otros ya estén
 terminados (ver el "Correr cada módulo por separado" de cada README).
 
-## Cómo funciona el sistema, paso a paso
+## Cómo funciona el sistema
 
 1. Cada integrante completa su perfil en `perfiles/<nombre>.json`: géneros favoritos
    (separados por película y libro), contenido que le gustó, géneros/títulos que no
@@ -45,9 +45,9 @@ terminados (ver el "Correr cada módulo por separado" de cada README).
    embeddeados en ChromaDB (`data/chroma/`, se genera local, no se commitea), y
    devuelve los `k` candidatos más parecidos de ese tipo.
 4. `agent/ranking.py` reordena, por separado, los candidatos de cada tipo según qué
-   tan bien le cierran a los 5 perfiles **juntos**: suma puntos por cada género
-   favorito que matchea, resta por género o título que alguien no banca, y también
-   pesa el rating y el score semántico que ya trajo el retriever (para no perder esa
+   tan bien le cierran a los 5 perfiles **juntos**. Primero descarta los que tienen un
+   género o título que alguien no banca, para que nunca le lleguen a Gemini. Después
+   suma puntos por cada género favorito que matchea, y también pesa el rating y el score semántico que ya trajo el retriever (para no perder esa
    señal). Incluye un mapeo de sinónimos (ej. "thriller" ↔ "Suspense", "policial" ↔
    "Crimen") porque los perfiles y el dataset no siempre usan la misma palabra para lo
    mismo.
@@ -59,7 +59,14 @@ terminados (ver el "Correr cada módulo por separado" de cada README).
    `agent/mediador.py` después separa para mostrarlas en paneles distintos), cada una
    justificada, en tono argentino, sin inventar datos que no estén en perfiles o
    candidatos.
-6. Todo esto se prueba módulo por módulo en `.py` (ver `tests/`), se puede probar
+6. Si el usuario repregunta ("algo más liviano y que no sea de terror"), Gemini la
+   traduce a restricciones (`agent/repregunta.py`) que cambian la búsqueda y el ranking:
+   lo que se pide evitar se descarta antes de armar el prompt, lo que se pide va primero,
+   y todo queda vigente en las repreguntas siguientes. Ver `docs/DISENO.md`.
+7. Cada conversación se guarda en SQLite (`data/historial.db`, `agent/historial.py`). En
+   la interfaz, la barra lateral permite cerrar la app, volver a abrirla y retomar una
+   conversación anterior, con sus mensajes y sus filtros.
+8. Todo esto se prueba módulo por módulo en `.py` (ver `tests/`), se puede probar
    interactivamente con la interfaz Streamlit (`ui/app.py`), y se integra al final en
    `notebook/TP_recomendador_grupal.ipynb`, el entregable para Colab.
 
@@ -112,6 +119,12 @@ Abre automáticamente `http://localhost:8501` en el navegador. Necesita `GOOGLE_
 en el `.env` (ver arriba) y que `data/dataset.csv` exista, el vectorstore se genera
 solo la primera vez que se corre.
 
+"Generar recomendación grupal" arranca una conversación nueva. Abajo de la recomendación
+se puede repreguntar (ej. "algo más liviano y que no sea de terror"): se muestran los
+filtros que salieron, los candidatos de antes y de después, y los excluidos con su motivo.
+Las conversaciones quedan en la barra lateral: se puede cerrar la app, volver a abrirla
+y tocar "Retomar" para seguir donde se dejó.
+
 ## Cargar tu perfil
 
 Copiar `perfiles/ejemplo_perfil.json` a `perfiles/<tu_nombre>.json` y completarlo. Ver
@@ -149,7 +162,9 @@ en Colab. Ver `notebook/README.md`.
 │   └── README.md
 ├── agent/
 │   ├── perfil.py                      # dataclass Perfil, carga de perfiles/*.json, validación de géneros
-│   ├── ranking.py                     # rankea candidatos según afinidad con los 5 perfiles
+│   ├── ranking.py                     # filtra los vetados y rankea según afinidad con los 5 perfiles
+│   ├── repregunta.py                  # traduce la repregunta a restricciones de búsqueda
+│   ├── historial.py                   # conversaciones guardadas en SQLite
 │   ├── mediador.py                    # recomendar_grupal(): orquesta todo el flujo (chain LCEL + memoria)
 │   └── README.md
 ├── prompts/
@@ -163,8 +178,8 @@ en Colab. Ver `notebook/README.md`.
 │   ├── perfil_forms.py                # conversión perfil <-> formulario web
 │   └── __init__.py
 ├── tests/
-│   ├── agent/                         # tests de perfil.py y ranking.py
+│   ├── agent/                         # tests de perfil, ranking, repregunta, historial y mediador
 │   └── ui/                            # tests de perfil_forms.py
-└── data/                              # generado en runtime, no se commitea /chroma
+└── data/                              # generado en runtime, no se commitean chroma/ ni historial.db
     └── dataset.csv                    # sí se commitea, para que el equipo no necesite las API keys
 ```

@@ -3,6 +3,7 @@ al LLM la recomendación final con el tono de prompts/system_prompt.py.
 """
 
 import os
+import uuid
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables.history import RunnableWithMessageHistory
@@ -10,13 +11,13 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from agent import historial as db
 from agent.perfil import Perfil, cargar_todos_los_perfiles
-from agent.ranking import filtrar_excluidos, rankear_candidatos
+from agent.ranking import _normalizar, filtrar_excluidos, rankear_candidatos
 from agent.repregunta import Restricciones, acumular, interpretar_repregunta
 from prompts.system_prompt import MENSAJE_DEFAULT, prompt
 from rag.retriever import retriever
 
-# Se traen más candidatos de los que se muestran porque el filtro duro (no banca +
-# exclusiones de la repregunta) puede descartar varios antes de rankear.
+# Se traen más candidatos de los que se muestran porque el filtro de los "no banca" y
+# de la repregunta puede descartar muchos antes de rankear.
 K_CANDIDATOS_RAG = 40
 K_CANDIDATOS_FINALES = 3
 
@@ -104,15 +105,12 @@ def _historial(session_id: str) -> db.HistorialSQLite:
 def _buscar_y_rankear(
     perfiles: list[Perfil], tipo: str, restricciones: Restricciones | None = None
 ) -> tuple[str, list[dict], list[dict]]:
-    """Busca, filtra y rankea candidatos de un tipo.
-
-    Devuelve (criterio, candidatos_finales, excluidos). Los excluidos (por "no banca"
-    o por la repregunta) se devuelven solo para mostrarlos en la UI: nunca llegan al LLM.
-    """
+    """Busca, filtra y rankea candidatos de un tipo. Devuelve (criterio, candidatos,
+    excluidos); los excluidos son solo para mostrarlos en la UI, no le llegan al LLM."""
     restricciones = restricciones or Restricciones()
     criterio = construir_criterio_busqueda(perfiles, tipo)
     if restricciones.texto_busqueda:
-        # La repregunta se pone primero para que pese más en el embedding.
+        # Lo que pide la repregunta va primero para que pese más en la búsqueda.
         criterio = f"{restricciones.texto_busqueda}, {criterio}" if criterio else restricciones.texto_busqueda
     candidatos = retriever(criterio, k=K_CANDIDATOS_RAG, tipo=tipo)
     aceptados, excluidos = filtrar_excluidos(
@@ -133,20 +131,23 @@ def _describir_restricciones(r: Restricciones) -> str:
     return "; ".join(partes)
 
 
-def _titulos(resultado: dict | None) -> list[str]:
+def _titulos_recomendados(resultado: dict | None) -> list[str]:
+    """Los candidatos que Gemini nombró en su respuesta anterior."""
     if not resultado:
         return []
+    texto = _normalizar(resultado.get("recomendacion", ""))
     return [
         c["titulo"]
         for clave in ("candidatos_rankeados_peliculas", "candidatos_rankeados_libros")
         for c in resultado.get(clave, [])
+        if _normalizar(c["titulo"]) in texto
     ]
 
 
 def recomendar_grupal(
     perfiles: list[Perfil] | None = None,
     mensaje: str = MENSAJE_DEFAULT,
-    session_id: str = "default",
+    session_id: str | None = None,
 ) -> dict:
     """Función principal del módulo. Busca y rankea películas y libros por separado
     (ver `construir_criterio_busqueda`) y le pide al LLM una recomendación de cada tipo
@@ -161,22 +162,20 @@ def recomendar_grupal(
         perfiles: si no se pasa, carga automáticamente todos los perfiles/*.json.
         mensaje: pedido puntual ("dame otra opción", etc). Por default pide la
             recomendación inicial.
-        session_id: separa el historial de memoria entre conversaciones distintas.
+        session_id: identifica la conversación guardada en data/historial.db. Si no
+            se pasa, arranca una nueva.
     """
     perfiles = perfiles or cargar_todos_los_perfiles()
+    session_id = session_id or str(uuid.uuid4())
     llm = _get_llm()
 
-    # Estado guardado de esta conversación (sobrevive a cerrar la app).
     estado = db.cargar_estado(session_id)
     resultado_anterior = estado["ultimo_resultado"]
     restricciones = Restricciones.from_dict(estado["restricciones"])
 
-    # La repregunta ahora modifica la búsqueda y el ranking, no solo el texto del LLM.
-    es_repregunta = mensaje != MENSAJE_DEFAULT
-    restricciones_nuevas, fuente = Restricciones(), None
-    if es_repregunta:
-        restricciones_nuevas, fuente = interpretar_repregunta(mensaje, llm, _titulos(resultado_anterior))
-        restricciones = acumular(restricciones, restricciones_nuevas)
+    if mensaje != MENSAJE_DEFAULT:
+        nuevas = interpretar_repregunta(mensaje, llm, _titulos_recomendados(resultado_anterior))
+        restricciones = acumular(restricciones, nuevas)
 
     criterio_peliculas, candidatos_peliculas, excluidos_peliculas = _buscar_y_rankear(
         perfiles, "pelicula", restricciones
@@ -189,7 +188,8 @@ def recomendar_grupal(
     if not restricciones.vacia():
         mensaje_llm += (
             f"\n\n(Filtros activos ya aplicados a los candidatos: "
-            f"{_describir_restricciones(restricciones)}. Elegí solo entre los candidatos de arriba.)"
+            f"{_describir_restricciones(restricciones)}. Elegí solo entre los candidatos de arriba y "
+            f"priorizá lo que se pide en este mensaje por sobre los gustos de siempre del grupo.)"
         )
 
     chain = prompt | llm | StrOutputParser()
@@ -208,6 +208,7 @@ def recomendar_grupal(
     recomendacion_peliculas, recomendacion_libros = _separar_recomendacion(texto)
 
     resultado = {
+        "session_id": session_id,
         "mensaje": mensaje,
         "recomendacion": texto,
         "recomendacion_peliculas": recomendacion_peliculas,
@@ -219,11 +220,9 @@ def recomendar_grupal(
         "excluidos_peliculas": excluidos_peliculas,
         "excluidos_libros": excluidos_libros,
         "restricciones": restricciones.to_dict(),
-        "restricciones_nuevas": restricciones_nuevas.to_dict(),
-        "fuente_interpretacion": fuente,
     }
     db.guardar_estado(session_id, restricciones.to_dict(), resultado)
-    # El resultado anterior se adjunta después de guardar, para no anidar historiales.
+    # Se agrega después de guardar para no ir anidando un resultado dentro de otro.
     resultado["resultado_anterior"] = resultado_anterior
     return resultado
 

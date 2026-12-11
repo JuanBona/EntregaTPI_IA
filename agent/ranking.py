@@ -5,10 +5,7 @@ import unicodedata
 from agent.perfil import Perfil
 
 PESO_GENERO_FAVORITO = 1.0
-PESO_GENERO_NO_BANCADO = -2.0
-PESO_TITULO_NO_BANCADO = -3.0
 PESO_RATING = 0.1  # rating típico 0-10, así aporta hasta +1 al score
-PESO_GENERO_PEDIDO = 1.5  # género pedido en una repregunta ("algo más liviano")
 PESO_SEMANTICO = 0.3  # score del retriever es una distancia (más bajo = más parecido)
 
 # El dataset usa los términos de TMDB/Google Books ("Suspense", "Crimen").
@@ -51,11 +48,10 @@ def motivo_exclusion(
     generos_excluir: list[str] | None = None,
     titulos_excluir: list[str] | None = None,
 ) -> str | None:
-    """Devuelve por qué el candidato tiene que quedar afuera, o None si pasa.
+    """Devuelve por qué el candidato queda afuera, o None si pasa.
 
-    Es un filtro duro: lo que alguien del grupo "no banca" o lo que el usuario pidió
-    evitar en una repregunta no llega nunca a Gemini (antes solo restaba puntos y
-    podía colarse si había pocos candidatos)."""
+    Lo que alguien del grupo "no banca" o lo que se pidió evitar en una repregunta
+    no le llega nunca a Gemini."""
     generos = _generos_de(candidato)
     titulo = _normalizar(candidato.get("titulo") or "")
 
@@ -91,26 +87,15 @@ def filtrar_excluidos(
     return aceptados, excluidos
 
 
-def _score_candidato(
-    candidato: dict, perfiles: list[Perfil], generos_preferir: list[str] | None = None
-) -> float:
-    generos_candidato = {_normalizar_genero(g) for g in (candidato.get("generos") or "").split("|") if g}
+def _score_candidato(candidato: dict, perfiles: list[Perfil]) -> float:
+    """Los "no banca" no restan acá: esos candidatos ya los sacó `filtrar_excluidos`."""
+    generos_candidato = _generos_de(candidato)
     tipo = candidato.get("tipo")
-    titulo = _normalizar(candidato.get("titulo") or "")
 
     score = 0.0
     for perfil in perfiles:
         favoritos = _generos_favoritos_para_tipo(perfil, tipo)
         score += PESO_GENERO_FAVORITO * len(generos_candidato & favoritos)
-
-        no_bancados = {_normalizar_genero(g) for g in perfil.no_banca_generos}
-        score += PESO_GENERO_NO_BANCADO * len(generos_candidato & no_bancados)
-
-        if titulo in _titulos_no_bancados(perfil):
-            score += PESO_TITULO_NO_BANCADO
-
-    pedidos = {_normalizar_genero(g) for g in (generos_preferir or [])}
-    score += PESO_GENERO_PEDIDO * len(generos_candidato & pedidos)
 
     rating = candidato.get("rating")
     if rating:
@@ -126,10 +111,19 @@ def _score_candidato(
 def rankear_candidatos(
     candidatos: list[dict], perfiles: list[Perfil], generos_preferir: list[str] | None = None
 ) -> list[dict]:
-    """Ordena `candidatos` de mayor a menor afinidad grupal. Agrega la key 'score_grupal'."""
+    """Ordena `candidatos` de mayor a menor afinidad grupal. Agrega la key 'score_grupal'.
+
+    Si una repregunta pidió géneros (`generos_preferir`), primero van los candidatos que
+    los tienen y después el resto, cada grupo ordenado por score. Así "algo más liviano"
+    no pierde contra una película de acción que suma un favorito por cada perfil."""
+    pedidos = {_normalizar_genero(g) for g in (generos_preferir or [])}
     con_score = []
     for c in candidatos:
-        c = {**c, "score_grupal": _score_candidato(c, perfiles, generos_preferir)}
+        c = {**c, "score_grupal": _score_candidato(c, perfiles)}
         con_score.append(c)
 
-    return sorted(con_score, key=lambda c: c["score_grupal"], reverse=True)
+    return sorted(
+        con_score,
+        key=lambda c: (len(_generos_de(c) & pedidos), c["score_grupal"]),
+        reverse=True,
+    )

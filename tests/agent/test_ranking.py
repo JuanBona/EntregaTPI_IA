@@ -1,5 +1,5 @@
 from agent.perfil import ItemContenido, Perfil
-from agent.ranking import _score_candidato, rankear_candidatos
+from agent.ranking import _score_candidato, filtrar_excluidos, rankear_candidatos
 
 
 def _perfil(
@@ -27,22 +27,24 @@ def test_genero_favorito_sin_tilde_matchea_candidato_con_tilde():
     assert score == 2.0
 
 
-def test_genero_no_banca_sin_tilde_penaliza_candidato_con_tilde():
+def test_genero_no_banca_sin_tilde_excluye_candidato_con_tilde():
     perfil = _perfil("Test", no_banca_generos=["accion"])
     candidato = {"tipo": "pelicula", "generos": "Acción|Drama", "titulo": "X", "rating": 0}
 
-    score = _score_candidato(candidato, [perfil])
+    aceptados, excluidos = filtrar_excluidos([candidato], [perfil])
 
-    assert score == -2.0
+    assert aceptados == []
+    assert excluidos[0]["motivo_exclusion"] == "Test no banca accion"
 
 
-def test_titulo_no_banca_con_tilde_matchea_perfil_sin_tilde():
+def test_titulo_no_banca_con_tilde_excluye_candidato_sin_tilde():
     perfil = _perfil("Test", no_banca_titulos=[ItemContenido(titulo="Amelie", tipo="pelicula")])
     candidato = {"tipo": "pelicula", "generos": "", "titulo": "Amélie", "rating": 0}
 
-    score = _score_candidato(candidato, [perfil])
+    aceptados, excluidos = filtrar_excluidos([candidato], [perfil])
 
-    assert score == -3.0
+    assert aceptados == []
+    assert len(excluidos) == 1
 
 
 def test_genero_favorito_thriller_matchea_candidato_suspense():
@@ -105,9 +107,7 @@ def test_rankear_candidatos_prefiere_match_real_de_genero_por_sobre_generico():
     assert rankeados[0]["titulo"] == "Sci-Fi Movie"
 
 
-def test_filtro_duro_excluye_genero_pedido_en_repregunta():
-    from agent.ranking import filtrar_excluidos
-
+def test_filtro_excluye_genero_pedido_en_repregunta():
     candidatos = [
         {"titulo": "It", "tipo": "pelicula", "generos": "Terror|Suspense"},
         {"titulo": "Shrek", "tipo": "pelicula", "generos": "Comedia|Animación"},
@@ -120,9 +120,7 @@ def test_filtro_duro_excluye_genero_pedido_en_repregunta():
     assert all("terror" in c["motivo_exclusion"] for c in excluidos)
 
 
-def test_filtro_duro_excluye_no_banca_de_perfil_aunque_haya_pocos_candidatos():
-    from agent.ranking import filtrar_excluidos
-
+def test_filtro_excluye_no_banca_de_perfil_aunque_haya_pocos_candidatos():
     perfil = _perfil("Juan", no_banca_generos=["romance"], no_banca_titulos=[ItemContenido("Titanic")])
     candidatos = [
         {"titulo": "Notting Hill", "tipo": "pelicula", "generos": "Romance|Comedia"},
@@ -135,12 +133,15 @@ def test_filtro_duro_excluye_no_banca_de_perfil_aunque_haya_pocos_candidatos():
     assert len(excluidos) == 2
 
 
-def test_genero_preferido_sube_en_el_ranking():
+def test_genero_pedido_en_repregunta_le_gana_a_los_favoritos_del_grupo():
+    """Con 5 perfiles, una película de acción suma un favorito por cada uno. Si el
+    género pedido sumara como un favorito más, "algo más liviano" no cambiaría nada."""
+    grupo = [_perfil(n, peliculas_fav=["Acción", "Aventura"]) for n in "ABCDE"]
     candidatos = [
-        {"titulo": "A", "tipo": "pelicula", "generos": "Drama", "rating": 8},
-        {"titulo": "B", "tipo": "pelicula", "generos": "Comedia", "rating": 7},
+        {"titulo": "Accion", "tipo": "pelicula", "generos": "Acción|Aventura", "rating": 8},
+        {"titulo": "Comedia", "tipo": "pelicula", "generos": "Comedia", "rating": 7},
     ]
 
-    rankeados = rankear_candidatos(candidatos, [_perfil("Test")], generos_preferir=["Comedia"])
+    rankeados = rankear_candidatos(candidatos, grupo, generos_preferir=["Comedia", "Animación"])
 
-    assert rankeados[0]["titulo"] == "B"
+    assert rankeados[0]["titulo"] == "Comedia"

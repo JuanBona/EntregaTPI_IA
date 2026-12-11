@@ -19,12 +19,12 @@ def test_mensajes_sobreviven_a_reabrir(tmp_path):
 def test_conversaciones_separadas_y_listadas(tmp_path):
     path = str(tmp_path / "h.db")
     db.HistorialSQLite("a", db_path=path).add_messages([HumanMessage("1")])
-    db.HistorialSQLite("b", db_path=path)
+    db.HistorialSQLite("b", db_path=path).add_messages([HumanMessage("2"), AIMessage("3")])
 
     ids = {c["id"]: c["cantidad_mensajes"] for c in db.listar_conversaciones(path)}
 
-    assert ids == {"a": 1, "b": 0}
-    assert db.HistorialSQLite("b", db_path=path).messages == []
+    assert ids == {"a": 1, "b": 2}
+    assert db.HistorialSQLite("c", db_path=path).messages == []
 
 
 def test_estado_se_guarda_y_recupera(tmp_path):
