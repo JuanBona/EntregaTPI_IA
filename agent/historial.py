@@ -1,15 +1,10 @@
-"""Historial de conversaciones persistido en SQLite.
+"""Historial de conversaciones guardado en SQLite (`data/historial.db`, o la ruta de
+HISTORIAL_DB_PATH), para poder cerrar la app y retomar una conversación.
 
-Antes la memoria del agente vivía en un dict en RAM: al cerrar la app se perdía todo.
-Ahora cada conversación queda guardada en `data/historial.db` (configurable con la
-variable de entorno HISTORIAL_DB_PATH) con:
-
-- sus mensajes (los que usa LangChain como memoria del LLM),
-- las restricciones acumuladas de las repreguntas (ej. "sin terror"),
-- el último resultado (candidatos y recomendación) para volver a mostrarlo al retomar.
-
-`HistorialSQLite` implementa la interfaz `BaseChatMessageHistory` de LangChain, así que
-se enchufa directo en `RunnableWithMessageHistory`.
+Por cada conversación se guardan sus mensajes (la memoria del LLM), las restricciones
+acumuladas de las repreguntas y el último resultado, para volver a mostrarlo al retomar.
+`HistorialSQLite` reemplaza a `InMemoryChatMessageHistory` dentro de
+`RunnableWithMessageHistory`.
 """
 
 from __future__ import annotations
@@ -131,7 +126,6 @@ class HistorialSQLite(BaseChatMessageHistory):
     def __init__(self, session_id: str, db_path: str | None = None):
         self.session_id = session_id
         self.db_path = db_path
-        asegurar_conversacion(session_id, db_path=db_path)
 
     @property
     def messages(self) -> list[BaseMessage]:
@@ -143,6 +137,7 @@ class HistorialSQLite(BaseChatMessageHistory):
         return messages_from_dict([json.loads(f["mensaje"]) for f in filas])
 
     def add_messages(self, messages: list[BaseMessage]) -> None:
+        asegurar_conversacion(self.session_id, db_path=self.db_path)
         with closing(_conectar(self.db_path)) as conn, conn:
             conn.executemany(
                 "INSERT INTO mensajes (conversacion_id, mensaje, creado) VALUES (?, ?, ?)",

@@ -57,12 +57,56 @@ chain_con_memoria = RunnableWithMessageHistory(
 - `prompt` es un `ChatPromptTemplate` (`prompts/system_prompt.py`) con `MessagesPlaceholder("historial")`,
   no un string armado con f-strings.
 - `RunnableWithMessageHistory` le da memoria de conversación al agente: cada `session_id` tiene
-  su propio historial en `InMemoryChatMessageHistory`, así que un `recomendar_grupal(..., mensaje="dame otra opción")`
-  en la misma sesión tiene en cuenta lo que ya se recomendó antes.
+  su propio historial, así que un `recomendar_grupal(..., mensaje="dame otra opción")` en la
+  misma conversación tiene en cuenta lo que ya se recomendó antes. El historial se guarda en
+  SQLite (ver más abajo), no en memoria.
 - Se descartó armar un `AgentExecutor` con tools (ej. "tool de retriever", "tool de ranking")
   porque el flujo del TP es siempre el mismo (retriever -> ranking -> LLM), no hay que decidir
   dinámicamente qué paso usar. Una chain LCEL cubre el requisito de "usar LangChain como
   framework" sin la complejidad extra de un agente con tool-calling que no aporta nada acá.
+
+## La repregunta cambia la búsqueda y el ranking
+
+Al principio la repregunta ("algo más liviano y que no sea de terror") solo le llegaba a
+Gemini: los candidatos eran siempre los mismos, y los géneros rechazados solo restaban
+puntos, así que podían seguir apareciendo. Ahora, en `agent/repregunta.py`:
+
+1. Una llamada corta a Gemini traduce la repregunta a restricciones: géneros a excluir,
+   géneros a preferir, títulos a descartar y términos para sumar a la búsqueda. Se usa
+   `with_structured_output`, que hace que el modelo devuelva un objeto con campos fijos en
+   vez de texto libre. Se le pasa la lista de géneros del dataset para que devuelva
+   "Terror" y no "horror", y los títulos que ya recomendó, para que "dame otra opción"
+   los descarte.
+2. Las restricciones se acumulan durante la conversación: si primero se pide "sin terror"
+   y después "otra opción", el terror sigue afuera.
+3. Lo positivo se agrega a la query del retriever. Lo negativo nunca entra ahí, por el
+   mismo motivo que los "no banca": el embedding no entiende la negación.
+4. `agent/ranking.py` descarta los candidatos con un género o título vetado, sea por la
+   repregunta o por los "no banca" de los perfiles, **antes** de mandarle nada a Gemini.
+   Por eso el retriever trae 40 candidatos por tipo en vez de 8.
+5. Entre los que quedan, primero van los que tienen un género pedido en la repregunta y
+   después el resto, cada grupo ordenado por el score de siempre. Se probó primero con
+   un peso fijo, pero con 5 perfiles una película de acción suma un favorito por cada uno
+   y "algo más liviano" no cambiaba nada.
+
+Cada repregunta gasta 2 llamadas a Gemini en vez de 1. Si la que interpreta la repregunta
+falla, se sigue sin restricciones nuevas y la app no se cae.
+
+Un efecto a tener en cuenta: como los "no banca" ahora excluyen, el veto de una sola
+persona saca ese género para todo el grupo.
+
+## Por qué SQLite para el historial
+
+El historial vivía en un diccionario en memoria y se perdía al cerrar la app. Ahora
+`agent/historial.py` lo guarda en `data/historial.db` (o en la ruta de
+`HISTORIAL_DB_PATH`). SQLite viene con Python: es un solo archivo, sin servidor ni
+dependencias nuevas. La chain no cambia: `HistorialSQLite` implementa la misma interfaz
+de LangChain que `InMemoryChatMessageHistory` y la reemplaza en `RunnableWithMessageHistory`.
+
+Por cada conversación se guardan los mensajes, las restricciones acumuladas (sin ellas, al
+reabrir la app se perdería el "sin terror") y el último resultado, para volver a mostrar
+las tablas al retomarla. Si `recomendar_grupal()` se llama sin `session_id`, arranca una
+conversación nueva, así cada corrida de la notebook no se suma a la anterior.
 
 ## Por qué Google Gemini como LLM, y no Claude o GPT
 

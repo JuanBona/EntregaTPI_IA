@@ -1,51 +1,62 @@
-from agent.repregunta import Restricciones, acumular, interpretar_con_reglas, interpretar_repregunta
+from agent.repregunta import Restricciones, _RestriccionesLLM, acumular, interpretar_repregunta
 
 
-def test_sin_terror_excluye_terror():
-    r = interpretar_con_reglas("algo que no sea de terror")
-    assert "Terror" in r.generos_excluir
-    assert "Terror" not in r.generos_preferir
+class _LLMFalso:
+    """Simula la salida estructurada de Gemini sin llamar a la API."""
+
+    def __init__(self, respuesta=None, falla=False):
+        self.respuesta = respuesta
+        self.falla = falla
+        self.prompt = None
+
+    def with_structured_output(self, _modelo):
+        return self
+
+    def invoke(self, prompt):
+        if self.falla:
+            raise RuntimeError("sin red")
+        self.prompt = prompt
+        return self.respuesta
 
 
-def test_liviano_prefiere_comedia_y_excluye_pesados():
-    r = interpretar_con_reglas("algo más liviano y que no sea de terror")
-    assert "Comedia" in r.generos_preferir
-    assert {"Terror", "Suspense"} <= set(r.generos_excluir)
-    assert "terror" not in r.texto_busqueda.lower()  # sin negaciones en la query
+def test_interpreta_la_respuesta_de_gemini():
+    llm = _LLMFalso(_RestriccionesLLM(generos_excluir=["Terror"], generos_preferir=["Comedia"]))
 
+    r = interpretar_repregunta("algo más liviano y que no sea de terror", llm)
 
-def test_pedido_positivo_va_a_preferir():
-    r = interpretar_con_reglas("dame algo de ciencia ficción")
-    assert r.generos_preferir == ["Ciencia ficción"]
-    assert r.generos_excluir == []
-
-
-def test_repregunta_sin_contenido_no_restringe():
-    assert interpretar_con_reglas("explicalo mejor").vacia()
-
-
-def test_acumular_mantiene_exclusiones_previas():
-    previas = Restricciones(generos_excluir=["Terror"])
-    nuevas = Restricciones(generos_preferir=["Comedia"])
-    r = acumular(previas, nuevas)
     assert r.generos_excluir == ["Terror"]
     assert r.generos_preferir == ["Comedia"]
+
+
+def test_le_pasa_a_gemini_los_generos_del_dataset_y_lo_ya_recomendado():
+    llm = _LLMFalso(_RestriccionesLLM())
+
+    interpretar_repregunta("dame otra opción", llm, titulos_previos=["Alien"])
+
+    assert "Terror" in llm.prompt
+    assert "Alien" in llm.prompt
+
+
+def test_si_falla_gemini_sigue_sin_restricciones_nuevas():
+    assert interpretar_repregunta("sin terror", _LLMFalso(falla=True)).vacia()
+
+
+def test_acumular_mantiene_exclusiones_previas_sin_duplicar():
+    previas = Restricciones(generos_excluir=["Terror"], texto_busqueda="Comedia")
+    nuevas = Restricciones(generos_excluir=["terror"], generos_preferir=["Comedia"], texto_busqueda="Comedia")
+
+    r = acumular(previas, nuevas)
+
+    assert r.generos_excluir == ["Terror"]
+    assert r.generos_preferir == ["Comedia"]
+    assert r.texto_busqueda == "Comedia"
 
 
 def test_acumular_lo_ultimo_que_pide_el_usuario_gana():
     previas = Restricciones(generos_excluir=["Terror"])
     nuevas = Restricciones(generos_preferir=["Terror"])
+
     r = acumular(previas, nuevas)
+
     assert r.generos_excluir == []
     assert r.generos_preferir == ["Terror"]
-
-
-class _LLMQueFalla:
-    def with_structured_output(self, _):
-        raise RuntimeError("sin red")
-
-
-def test_si_falla_el_llm_usa_reglas():
-    r, fuente = interpretar_repregunta("sin terror", llm=_LLMQueFalla())
-    assert fuente == "reglas"
-    assert "Terror" in r.generos_excluir
